@@ -6,7 +6,7 @@ import { AccordionContainer } from '../components/AccordionContainer';
 import { ParticipantsList } from '../components/ParticipantsList';
 import { ParticipantsTextView } from '../components/ParticipantsTextView';
 import { SecretSantaLinks } from '../components/SecretSantaLinks';
-import { Participant, Rule } from '../types';
+import { Participant } from '../types';
 import { Link } from 'react-router-dom';
 import { PostCard } from '../components/PostCard';
 import { Trans, useTranslation } from 'react-i18next';
@@ -16,74 +16,35 @@ import { Code, Heart, Rows, Star } from '@phosphor-icons/react';
 import { Settings } from '../components/Settings';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { Layout } from '../components/Layout';
-
-function migrateParticipants(value: any) {
-  // The first release of the new tool used an array of participants.
-  if (Array.isArray(value)) {
-    const migrated: Record<string, Participant> = {};
-    const ids = new Map<string, string>();
-
-    for (const participant of value) {
-      const id = crypto.randomUUID();
-      ids.set(participant.name, id);
-    }
-
-    for (const participant of value) {
-      const id = ids.get(participant.name)!;
-
-      migrated[id] = {
-        id,
-        name: participant.name,
-        rules: participant.rules.map(({type, targetParticipant}: {type: string, targetParticipant: string}) => {
-          const targetParticipantId = ids.get(targetParticipant);
-          return targetParticipantId ? {type, targetParticipantId} : null;
-        }).filter((rule: any): rule is Rule => {
-          return !!rule;
-        }),
-      };
-
-      console.log(migrated);
-    }
-
-    return migrated;
-  }
-
-  return value;
-}
-
-function migrateAssignments(value: any) {
-  if (Array.isArray(value)) {
-    if (value.length === 0) {
-      return null;
-    }
-
-    console.log({
-      hash: ``,
-      pairings: value.map(([giver, receiver]) => ({
-        giver: {id: ``, name: giver},
-        receiver: {id: ``, name: receiver},
-      })),
-    });
-
-    return {
-      hash: ``,
-      pairings: value.map(([giver, receiver]) => ({
-        giver: {id: ``, name: giver},
-        receiver: {id: ``, name: receiver},
-      })),
-    };
-  }
-
-  return value;
-}
+import { ACTIVE_YEAR_KEY, DEFAULT_EVENT_YEAR, EVENT_YEARS, emptyPlannerData, importLegacyPlanner, plannerHasData, plannerStorageKey, readLegacyPlanner, validEventYear, PlannerData } from '../utils/plannerStorage';
 
 export function Home() {
+  const [year, setYear] = useLocalStorage<number>(ACTIVE_YEAR_KEY, DEFAULT_EVENT_YEAR, validEventYear);
+  // Remount the planner when the year changes so an old render can never save into
+  // another year's storage key or retain a participant-edit modal from that year.
+  return <YearPlanner key={year} year={year} onChangeYear={setYear} />;
+}
+
+function YearPlanner({ year, onChangeYear }: { year: number; onChangeYear: (year: number) => void }) {
   const { t } = useTranslation();
   const [isTextView, setIsTextView] = useState(false);
-
-  const [participants, setParticipants] = useLocalStorage<Record<string, Participant>>('secretSantaParticipants', {}, migrateParticipants);
-  const [assignments, setAssignments] = useLocalStorage<GeneratedPairs | null>('secretSantaAssignments', null, migrateAssignments);
-  const [instructions, setInstructions] = useLocalStorage<string>('secretSantaInstructions', '');
+  const [planner, setPlanner] = useLocalStorage<PlannerData>(plannerStorageKey(year), emptyPlannerData());
+  const { participants, assignments, instructions } = planner;
+  const setParticipants = (value: Record<string, Participant>) => setPlanner(previous => ({ ...previous, participants: value }));
+  const setAssignments = (value: GeneratedPairs | null) => setPlanner(previous => ({ ...previous, assignments: value }));
+  const setInstructions = (value: string) => setPlanner(previous => ({ ...previous, instructions: value }));
+  const [legacy] = useState(() => readLegacyPlanner(localStorage));
+  const [legacyReview, setLegacyReview] = useState(false);
+  const [legacyImported, setLegacyImported] = useState(false);
+  const [importFailed, setImportFailed] = useState(false);
+  const importSavedData = () => {
+    try {
+      setPlanner(importLegacyPlanner(localStorage, year));
+      setLegacyImported(true);
+      setImportFailed(false);
+      setLegacyReview(false);
+    } catch { setImportFailed(true); }
+  };
 
   const [selectedParticipantId, setSelectedParticipantId] = useState<string | null>(null);
   const [isRulesModalOpen, setIsRulesModalOpen] = useState(false);
@@ -136,6 +97,53 @@ export function Home() {
               <h1 className="text-xl sm:text-2xl font-bold mb-4 text-red-700">
                 {t('home.title')}
               </h1>
+              <div className="space-y-2">
+                <label htmlFor="event-year" className="font-semibold text-gray-700">{t('year.label')}</label>
+                <select id="event-year" value={year} onChange={event => onChangeYear(Number(event.target.value))}
+                  className="ml-3 rounded border border-gray-300 bg-white px-3 py-2 text-gray-900">
+                  {EVENT_YEARS.map(option => <option key={option} value={option}>{option}</option>)}
+                </select>
+                <p className="text-sm text-gray-600">{t('year.description', { year })}</p>
+              </div>
+              {legacy.status !== 'none' && (
+                <div className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-gray-800 space-y-2">
+                  <p className="font-semibold">{t('year.legacyTitle')}</p>
+                  {legacy.status === 'invalid' ? <p>{t('year.legacyInvalid')}</p> : <>
+                    <p>{t('year.legacyDescription', { participants: Object.keys(legacy.data.participants).length,
+                      assignments: legacy.data.assignments?.pairings.length || 0 })}</p>
+                    {legacyImported ? <p role="status">{t('year.imported', { year })}</p> : <>
+                      <button type="button" onClick={() => setLegacyReview(!legacyReview)}
+                        aria-expanded={legacyReview} className="text-blue-700 underline">
+                        {t(legacyReview ? 'year.hideReview' : 'year.review')}
+                      </button>
+                      {legacyReview && <>
+                        <div className="max-h-64 overflow-auto space-y-3 rounded border border-amber-200 bg-white p-3">
+                          <p className="font-semibold">{t('participants.title')}</p>
+                          <ul className="list-disc pl-5 space-y-1">
+                            {Object.values(legacy.data.participants).map(person => <li key={person.id}>
+                              <span>{person.name}</span>
+                              {person.hint && <p>{person.hint}</p>}
+                              {person.rules.map((rule, index) => <p key={index} className="text-gray-600">
+                                {t(rule.type === 'must' ? 'rules.mustBePairedWith' : 'rules.mustNotBePairedWith')}: {' '}
+                                {legacy.data.participants[rule.targetParticipantId]?.name || rule.targetParticipantId}
+                              </p>)}
+                            </li>)}
+                          </ul>
+                          <p className="font-semibold">{t('year.savedAssignments')}</p>
+                          <ul className="space-y-1">{legacy.data.assignments?.pairings.map((pair, index) =>
+                            <li key={index}>{pair.giver.name} → {pair.receiver.name}</li>)}</ul>
+                          {legacy.data.instructions && <p className="whitespace-pre-wrap">{legacy.data.instructions}</p>}
+                        </div>
+                        {plannerHasData(planner) ? <p>{t('year.existingData')}</p> : <button type="button" onClick={importSavedData}
+                          className="rounded bg-blue-700 px-3 py-2 font-semibold text-white hover:bg-blue-800">
+                          {t('year.import', { year })}
+                        </button>}
+                        {importFailed && <p role="alert">{t('year.importFailed')}</p>}
+                      </>}
+                    </>}
+                  </>}
+                </div>
+              )}
               <div className="space-y-4 text-gray-600">
                 <Trans
                   i18nKey="home.explanation"

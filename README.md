@@ -11,6 +11,16 @@ development costs, you can [donate on Ko-fi](https://ko-fi.com/maplebork).
 
 ## Development
 
+The planner defaults to event year **2026**. Choose a year before editing its
+participants, pairing rules, assignments, or instructions; each year is saved
+separately in the current browser. Switching years restores that year's data.
+
+Older browser data without a year appears under **Unassigned saved data**. Review
+its roster, rules, assignments, and instructions, choose the correct year, then
+import it into an empty year. Importing preserves the original saved data and
+never replaces an existing year's work. Starting 2026 does not automatically load
+last year's roster or assignments.
+
 Use Node.js 20 or later and the Yarn version pinned in `package.json`:
 
 ```sh
