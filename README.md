@@ -80,7 +80,10 @@ In the repository's **Settings → Pages**, set **Source** to **GitHub Actions**
 The deployment workflow tests, builds, and publishes `dist` on every push to
 `main`. The build uses the repository name as its base path and creates HTML
 entry points for shared assignment links so they work on direct visits and
-refreshes. For another hosting path, set `VITE_BASE_URL` before building.
+refreshes. Build and deployment run in separate jobs with a unique artifact name
+for each build attempt. Retry a failed deployment with **Re-run failed jobs** to
+reuse the successful build. For another hosting path, set `VITE_BASE_URL` before
+building.
 
 <br/>
 
