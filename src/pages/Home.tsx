@@ -16,7 +16,8 @@ import { Code, Heart, Rows, Star } from '@phosphor-icons/react';
 import { Settings } from '../components/Settings';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import { Layout } from '../components/Layout';
-import { ACTIVE_YEAR_KEY, DEFAULT_EVENT_YEAR, EVENT_YEARS, emptyPlannerData, importLegacyPlanner, plannerHasData, plannerStorageKey, readLegacyPlanner, validEventYear, PlannerData } from '../utils/plannerStorage';
+import { FcssImport } from '../components/FcssImport';
+import { ACTIVE_YEAR_KEY, DEFAULT_EVENT_YEAR, EVENT_YEARS, emptyPlannerData, importLegacyPlanner, plannerHasData, plannerStorageKey, readLegacyPlanner, validEventYear, PlannerData, applyFcssImport, clearFcssImport, isFcssImportCurrent } from '../utils/plannerStorage';
 
 export function Home() {
   const [year, setYear] = useLocalStorage<number>(ACTIVE_YEAR_KEY, DEFAULT_EVENT_YEAR, validEventYear);
@@ -29,8 +30,8 @@ function YearPlanner({ year, onChangeYear }: { year: number; onChangeYear: (year
   const { t } = useTranslation();
   const [isTextView, setIsTextView] = useState(false);
   const [planner, setPlanner] = useLocalStorage<PlannerData>(plannerStorageKey(year), emptyPlannerData());
-  const { participants, assignments, instructions } = planner;
-  const setParticipants = (value: Record<string, Participant>) => setPlanner(previous => ({ ...previous, participants: value }));
+  const { participants, assignments, instructions, fcssImport } = planner;
+  const setParticipants = (value: Record<string, Participant>) => setPlanner(previous => previous.fcssImport ? previous : ({ ...previous, participants: value }));
   const setAssignments = (value: GeneratedPairs | null) => setPlanner(previous => ({ ...previous, assignments: value }));
   const setInstructions = (value: string) => setPlanner(previous => ({ ...previous, instructions: value }));
   const [legacy] = useState(() => readLegacyPlanner(localStorage));
@@ -51,6 +52,7 @@ function YearPlanner({ year, onChangeYear }: { year: number; onChangeYear: (year
   const [openSection, setOpenSection] = useState<'participants' | 'links' | 'settings'>('participants');
 
   const handleGeneratePairs = () => {
+    if (fcssImport && !isFcssImportCurrent(participants, fcssImport)) { alert(t('fcss.invalidImport')); return; }
     const assignments = generatePairs(participants);
     if (assignments === null) {
       alert(Object.keys(participants).length < 2 
@@ -164,9 +166,18 @@ function YearPlanner({ year, onChangeYear }: { year: number; onChangeYear: (year
               title={t('participants.title')}
               isOpen={openSection === 'participants'}
               onToggle={() => setOpenSection('participants')}
-              action={toggleViewButton}
+              action={fcssImport ? undefined : toggleViewButton}
             >
-              {isTextView ? (
+              <div className="mb-4"><FcssImport year={year} participants={participants} imported={fcssImport}
+                onApply={result => {
+                  setPlanner(previous => applyFcssImport(previous, result));
+                  setIsRulesModalOpen(false); setSelectedParticipantId(null); setIsTextView(false);
+                }}
+                onClear={() => {
+                  setPlanner(previous => clearFcssImport(previous));
+                  setIsRulesModalOpen(false); setSelectedParticipantId(null); setIsTextView(false);
+                }} onGeneratePairs={handleGeneratePairs} /></div>
+              {!fcssImport && (isTextView ? (
                 <ParticipantsTextView
                   participants={participants}
                   onChangeParticipants={setParticipants}
@@ -182,7 +193,7 @@ function YearPlanner({ year, onChangeYear }: { year: number; onChangeYear: (year
                   }}
                   onGeneratePairs={handleGeneratePairs}
                 />
-              )}
+              ))}
             </Accordion>
 
             <Accordion
@@ -206,6 +217,8 @@ function YearPlanner({ year, onChangeYear }: { year: number; onChangeYear: (year
                   assignments={assignments}
                   instructions={instructions}
                   participants={participants}
+                  imported={fcssImport}
+                  year={year}
                   onGeneratePairs={handleGeneratePairs}
                 />
               </Accordion>
@@ -214,7 +227,7 @@ function YearPlanner({ year, onChangeYear }: { year: number; onChangeYear: (year
         </div>
       </Layout>
     </PageTransition>
-    {isRulesModalOpen && selectedParticipantId && (
+    {!fcssImport && isRulesModalOpen && selectedParticipantId && (
       <RulesModal
         isOpen={isRulesModalOpen}
         onClose={() => setIsRulesModalOpen(false)}

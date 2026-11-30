@@ -1,89 +1,101 @@
-import React from "react";
-import { DownloadSimple } from "@phosphor-icons/react";
-import { useTranslation } from "react-i18next";
-import { CopyButton } from "./CopyButton";
-import { generateAssignmentLink, generateCSV } from "../utils/links";
-import { Participant } from "../types";
-import { GeneratedPairs, generateGenerationHash } from "../utils/generatePairs";
+import React, { useEffect, useRef, useState } from 'react';
+import { DownloadSimple } from '@phosphor-icons/react';
+import { useTranslation } from 'react-i18next';
+import { CopyButton } from './CopyButton';
+import { buildAssignmentExport, canExportAssignments, generateCSV, generateFcssColumns } from '../utils/links';
+import { Participant } from '../types';
+import { GeneratedPairs } from '../utils/generatePairs';
+import type { FcssImportData } from '../utils/fcss';
 
 interface SecretSantaLinksProps {
   assignments: GeneratedPairs;
   instructions?: string;
   participants: Record<string, Participant>;
+  imported?: FcssImportData;
+  year: number;
   onGeneratePairs: () => void;
 }
 
-export function SecretSantaLinks({ assignments, instructions, participants, onGeneratePairs }: SecretSantaLinksProps) {
+export function SecretSantaLinks({ assignments, instructions, participants, imported, year, onGeneratePairs }: SecretSantaLinksProps) {
   const { t } = useTranslation();
-
-  const currentHash = generateGenerationHash(participants);
-  const hasChanged = currentHash !== assignments.hash;
-
-  const adjustedPairings = assignments.pairings.map(({giver, receiver}): [string, string, string | undefined] => [
-    participants[giver.id]?.name ?? giver.name,
-    participants[receiver.id]?.name ?? receiver.name,
-    participants[receiver.id]?.hint,
-  ]);
-
-  adjustedPairings.sort((a, b) => {
-    return a[0].localeCompare(b[0]);
-  });
-
-  const handleExportCSV = () => {
-    const csvContent = generateCSV(adjustedPairings.map(([giver, receiver]) => [giver, receiver]));
-    const blob = new Blob([csvContent], { type: 'text/csv' });
-    const url = window.URL.createObjectURL(blob);
-
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'secret-santa-assignments.csv';
-    a.click();
-
-    window.URL.revokeObjectURL(url);
+  const [preparing, setPreparing] = useState(false), [error, setError] = useState('');
+  const [confirmation, setConfirmation] = useState({ version: '', checked: false });
+  const busy = useRef(false), mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const valid = canExportAssignments(participants, assignments, imported);
+  const version = JSON.stringify({ participants, assignments, instructions, imported, year });
+  const orderConfirmed = confirmation.version === version && confirmation.checked;
+  const current = useRef({ version, valid, orderConfirmed });
+  current.current = { version, valid, orderConfirmed };
+  const prepare = async () => {
+    if (busy.current || !current.current.valid) throw new Error('Export unavailable.');
+    const started = version;
+    busy.current = true; setPreparing(true); setError('');
+    try {
+      const rows = await buildAssignmentExport(participants, assignments, instructions, imported);
+      if (!mounted.current || current.current.version !== started || !current.current.valid) throw new Error('Export changed while preparing.');
+      return rows;
+    } finally { busy.current = false; if (mounted.current) setPreparing(false); }
   };
+  const handleExportCSV = async () => {
+    try {
+      const rows = await prepare();
+      const blob = new Blob(['\uFEFF', generateCSV(rows)], { type: 'text/csv;charset=utf-8' });
+      const url = window.URL.createObjectURL(blob), link = document.createElement('a');
+      try {
+        link.href = url; link.download = `secret-santa-${year}-assignments.csv`;
+        document.body.appendChild(link); link.click(); link.remove();
+      } finally { window.URL.revokeObjectURL(url); }
+    } catch { if (mounted.current) setError(t('links.exportFailed')); }
+  };
+  const copyError = () => { if (mounted.current) setError(t('links.copyFailed')); };
+  const pairings = valid ? assignments.pairings.slice().sort((a, b) => a.giver.name.localeCompare(b.giver.name)) : [];
 
-  return <>
-    {hasChanged && (
-      <div className="mb-2 p-3 bg-yellow-100 border border-yellow-400 text-yellow-800 rounded">
-        <p className="text-sm">
-          {t('links.warningParticipantsChanged')}
-        </p>
-        <button
-          className="mt-2 w-full px-2 py-1 bg-yellow-700/40 rounded hover:bg-yellow-700/50 text-center text-white text-xs"
-          onClick={onGeneratePairs}
-        >
-          {t('links.resetAssignments')}
-        </button>
-      </div>
-    )}
-    <div className="p-4 bg-gray-50 rounded-lg">
-      <div className="flex space-x-4 items-center mb-4">
-        <p className="text-gray-600 text-balance">
-          {t('links.shareInstructions')}
-        </p>
-        <button
-          onClick={handleExportCSV}
-          className="p-2 bg-green-500 text-white rounded hover:bg-green-600 flex flex-none items-center gap-2"
-        >
-          <DownloadSimple size={20} weight="bold" />
-          {t('links.exportCSV')}
-        </button>
-      </div>
-      <div className="grid grid-cols-[minmax(100px,auto)_1fr] gap-3">
-        {adjustedPairings.map(([giver, receiver, hint]) => (
-          <React.Fragment key={giver}>
-            <span className="font-medium self-center">
-              {giver}:
-            </span>
-            <CopyButton
-              textToCopy={() => generateAssignmentLink(giver, receiver, hint, instructions)}
-              className="p-2 bg-blue-500 text-white rounded hover:bg-blue-600 flex items-center justify-center gap-2"
-            >
-              {t('links.copySecretLink')}
-            </CopyButton>
-          </React.Fragment>
-        ))}
+  return <div className="space-y-3">
+    {!valid && <div role="alert" className="space-y-2 rounded border border-amber-400 bg-amber-50 p-3 text-amber-950">
+      <p>{t('links.invalidAssignments')}</p>
+      <button type="button" className="rounded border border-amber-600 px-3 py-2 font-semibold" onClick={onGeneratePairs}>
+        {t('links.resetAssignments')}
+      </button>
+    </div>}
+    <div className="space-y-3 rounded bg-gray-50 p-4">
+      <p className="text-sm text-gray-700">{t('links.shareInstructions')}</p>
+      <p className="text-sm text-gray-600">{t('links.csvDescription')}</p>
+      <button type="button" disabled={!valid || preparing} onClick={() => { void handleExportCSV(); }}
+        className="flex items-center gap-2 rounded bg-green-700 px-3 py-2 text-white hover:bg-green-800 disabled:cursor-not-allowed disabled:opacity-50">
+        <DownloadSimple size={20} weight="bold" />{t('links.exportCSV')}
+      </button>
+      {preparing && <p role="status" className="text-sm text-gray-600">{t('links.preparing')}</p>}
+      {error && <p role="alert" className="rounded bg-red-50 p-2 text-sm text-red-800">{error}</p>}
+      {imported && <div className="space-y-2 rounded border border-blue-300 bg-blue-50 p-3">
+        <p className="text-sm text-gray-800">{t('fcss.copyColumnsHelp')}</p>
+        <label className="flex items-start gap-2 text-sm text-gray-800">
+          <input type="checkbox" checked={orderConfirmed} disabled={!valid || preparing}
+            onChange={event => setConfirmation({ version, checked: event.target.checked })} className="mt-1" />
+          <span>{t('fcss.unchangedAck')}</span>
+        </label>
+        <CopyButton disabled={!valid || preparing || !orderConfirmed} onError={copyError}
+          textToCopy={async () => {
+            const rows = await prepare();
+            return generateFcssColumns(participants, assignments, imported, rows, current.current.orderConfirmed);
+          }} className="rounded bg-blue-700 px-3 py-2 text-white hover:bg-blue-800">
+          {t('fcss.copyColumns')}
+        </CopyButton>
+        <p className="text-sm font-semibold text-gray-800">{t('fcss.pasteInstructions')}</p>
+      </div>}
+      {valid && <p className="text-sm font-semibold text-gray-800">{t('links.reviewAssignments')}</p>}
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-3">
+        {pairings.map(({ giver, receiver }) => <React.Fragment key={giver.id}>
+          <div className="self-center break-words text-gray-800"><span className="font-semibold">{giver.name}</span>{' → '}{receiver.name}</div>
+          <CopyButton disabled={!valid || preparing} onError={copyError} textToCopy={async () => {
+            const row = (await prepare()).find(item => item.giverId === giver.id);
+            if (!row) throw new Error('Missing assignment.');
+            return row.revealLink;
+          }} className="rounded bg-blue-700 p-2 text-white hover:bg-blue-800">
+            {t('links.copySecretLink')}
+          </CopyButton>
+        </React.Fragment>)}
       </div>
     </div>
-  </>;
+  </div>;
 }

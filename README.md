@@ -9,6 +9,48 @@ Adapted by Maple for FCSS from the original [Mael.dev Secret Santa planner](http
 FCSS always remains a free event for everyone. If you'd like to help cover
 development costs, you can [donate on Ko-fi](https://ko-fi.com/maplebork).
 
+## Import and export FCSS assignments
+
+1. In Google Sheets, open **Temporary Sorting Data** and download that sheet as
+   CSV, including its headers in columns A:G. The planner uses A (Santa), B
+   (exclusions), D (human characters), and E (drawing preferences). It ignores
+   C and any existing assignments or links in F:G.
+2. Choose the event year in the planner, then upload the CSV under **Import FCSS
+   spreadsheet**. You can also paste the CSV or copied A:G cells, including the
+   header row. Keep all rows from the header through the last Santa, including
+   blank rows between participants.
+3. Review the participants, restriction counts, and notices before choosing
+   **Apply import**. Applying replaces only the selected year's roster and clears
+   its assignments; additional instructions are preserved. Imported names and
+   restrictions are locked. Update the sheet and reimport for changes, or use
+   **Clear imported roster** and confirm to start again.
+4. Generate pairings. The planner checks that everyone gives and receives once
+   and that all restrictions are satisfied. Changed or invalid assignments cannot
+   be copied or exported.
+5. **Export as CSV** downloads three columns: `Santa`, `Recipient`, and
+   `Reveal link`. Each link is generated for its Santa and includes the additional
+   instructions. Keep the assignment list private; share each link only with the
+   corresponding Santa.
+6. To transfer the assignments into the original sheet, confirm that column A has
+   not changed or been reordered since the import, then choose **Copy F:G for
+   spreadsheet**. Paste at **Temporary Sorting Data!F2**. This copies recipients
+   and reveal links without headers, preserving the source row order and interior
+   blank rows. If column A changed, reimport and regenerate before copying.
+
+The import and assignment data stay in the selected year's browser storage. This
+workflow does not update Google Sheets automatically or send Discord messages.
+The manual participant editor remains available when no FCSS roster is imported.
+
+Block-list exclusions are directional: Alice excluding Bob prevents Alice from
+drawing for Bob, without automatically blocking the reverse pairing. A Santa
+whose drawing preference is **No Humans** cannot receive an **All Human**
+recipient; **Some Human** recipients remain eligible because they have nonhuman
+characters. Self-assignments are always forbidden. The matcher either finds a
+complete assignment satisfying every restriction or reports that none exists;
+it never relaxes restrictions to force a result. Missing human metadata or
+duplicate usernames must be corrected before import. Unmatched block-list names
+are shown for review as possible historical participants or typos.
+
 ## Development
 
 The planner defaults to event year **2026**. Choose a year before editing its

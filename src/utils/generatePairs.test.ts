@@ -1,6 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import * as fc from 'fast-check';
-import { GeneratedPairs, generatePairs } from './generatePairs';
+import { GeneratedPairs, generatePairs, generateGenerationHash, validateGeneratedPairs } from './generatePairs';
 import { Participant, Rule } from '../types';
 import { parseParticipantsText, ParseSuccess } from './parseParticipants';
 
@@ -105,14 +105,9 @@ describe('generatePairs', () => {
           });
         });
 
-        // No self-assignments unless required by MUST rule
+        // Self-assignments are never valid, including explicit self MUST rules.
         result.pairings.forEach(({giver, receiver}) => {
-          if (giver.id === receiver.id) {
-            const selfAssignmentRequired = participants[giver.id].rules.some(
-              (r: Rule) => r.type === 'must' && r.targetParticipantId === giver.id
-            );
-            expect(selfAssignmentRequired).toBe(true);
-          }
+          expect(giver.id).not.toBe(receiver.id);
         });
       })
     );
@@ -284,4 +279,95 @@ describe('generatePairs', () => {
       }
     }
   });
-}); 
+});
+
+const roster = (ids = ['A', 'B', 'C', 'D']): Record<string, Participant> =>
+  Object.fromEntries(ids.map(id => [id, { id, name: id, rules: [] }]));
+
+describe('exact matching and export validation', () => {
+  it('agrees with an independent permutation oracle for every directed graph of 2–4 participants', () => {
+    const permutations = (values: string[]): string[][] => values.length === 0 ? [[]]
+      : values.flatMap((value, index) => permutations(values.filter((_, j) => j !== index)).map(rest => [value, ...rest]));
+    for (const random of [0, 0.999999]) {
+      const spy = vi.spyOn(Math, 'random').mockReturnValue(random);
+      try {
+        for (const size of [2, 3, 4]) {
+          const ids = Array.from({ length: size }, (_, i) => String(i));
+          const edges = ids.flatMap(giver => ids.filter(receiver => receiver !== giver).map(receiver => [giver, receiver]));
+          const possible = permutations(ids).filter(receivers => receivers.every((receiver, i) => receiver !== ids[i]));
+          for (let mask = 0; mask < 2 ** edges.length; mask++) {
+            const allowed = new Set(edges.filter((_, i) => mask & (1 << i)).map(edge => edge.join(':')));
+            const participants = roster(ids);
+            for (const [giver, receiver] of edges) if (!allowed.has(`${giver}:${receiver}`)) {
+              participants[giver].rules.push({ type: 'mustNot', targetParticipantId: receiver });
+            }
+            const feasible = possible.some(receivers => receivers.every((receiver, i) => allowed.has(`${ids[i]}:${receiver}`)));
+            const result = generatePairs(participants);
+            expect(result !== null, `size=${size} mask=${mask} random=${random}`).toBe(feasible);
+            if (result) expect(validateGeneratedPairs(participants, result)).toBe(true);
+          }
+        }
+      } finally { spy.mockRestore(); }
+    }
+  });
+
+  it('rejects missing targets, self MUST, invalid IDs, and malformed rules without relaxing them', () => {
+    const mutations: ((p: Record<string, Participant>) => void)[] = [
+      p => { p.A.rules = [{ type: 'must', targetParticipantId: 'A' }]; },
+      p => { p.A.rules = [{ type: 'must', targetParticipantId: 'missing' }]; },
+      p => { p.A.rules = [{ type: 'mustNot', targetParticipantId: 'missing' }]; },
+      p => { p.A.rules = [{ type: 'must', targetParticipantId: '' }]; },
+      p => { p.A.id = 'wrong'; },
+      p => { p.A.rules = [{ type: 'soft' as Rule['type'], targetParticipantId: 'B' }]; },
+      p => { p.A.rules = null as unknown as Rule[]; },
+      p => { p.A.name = ' '; },
+    ];
+    for (const mutate of mutations) {
+      const participants = roster(); mutate(participants);
+      expect(generatePairs(participants)).toBeNull();
+      expect(validateGeneratedPairs(participants, { hash: '', pairings: [] })).toBe(false);
+    }
+    expect(generatePairs({})).toBeNull();
+    expect(generatePairs(roster(['A']))).toBeNull();
+  });
+
+  it('does not mutate participants and accepts only a complete, current valid assignment', () => {
+    const participants = roster(), before = structuredClone(participants);
+    participants.A.rules = [{ type: 'must', targetParticipantId: 'B' }];
+    before.A.rules = structuredClone(participants.A.rules);
+    const result = generatePairs(participants)!;
+    expect(participants).toEqual(before);
+    expect(validateGeneratedPairs(participants, result)).toBe(true);
+    expect(result.pairings.find(pair => pair.giver.id === 'A')?.receiver.id).toBe('B');
+    const invalid: unknown[] = [null, {}, { ...result, hash: 'old' }, { ...result, pairings: result.pairings.slice(1) },
+      { ...result, pairings: [...result.pairings, result.pairings[0]] }, { ...result, pairings: [null, ...result.pairings.slice(1)] }];
+    const duplicateGiver = structuredClone(result); duplicateGiver.pairings[1].giver = duplicateGiver.pairings[0].giver;
+    const duplicateReceiver = structuredClone(result); duplicateReceiver.pairings[1].receiver = duplicateReceiver.pairings[0].receiver;
+    const wrongName = structuredClone(result); wrongName.pairings[0].receiver.name = 'Other';
+    const unknown = structuredClone(result); unknown.pairings[0].giver.id = 'missing';
+    const self = structuredClone(result); self.pairings[0].receiver = self.pairings[0].giver;
+    invalid.push(duplicateGiver, duplicateReceiver, wrongName, unknown, self);
+    for (const value of invalid) expect(validateGeneratedPairs(participants, value)).toBe(false);
+    const brokenMust = structuredClone(result);
+    [brokenMust.pairings[0].receiver, brokenMust.pairings[1].receiver] = [brokenMust.pairings[1].receiver, brokenMust.pairings[0].receiver];
+    expect(validateGeneratedPairs(participants, brokenMust)).toBe(false);
+  });
+
+  it('invalidates assignments when IDs, names, hints, or rules change', () => {
+    const participants = roster(), result = generatePairs(participants)!;
+    for (const mutate of [
+      (p: Record<string, Participant>) => { p.A.name = 'Renamed'; },
+      (p: Record<string, Participant>) => { p.A.id = 'another'; },
+      (p: Record<string, Participant>) => { p.A.hint = 'new hint'; },
+      (p: Record<string, Participant>) => { p.A.rules = [{ type: 'mustNot', targetParticipantId: 'B' }]; },
+      (p: Record<string, Participant>) => { p.E = { id: 'E', name: 'E', rules: [] }; },
+    ]) {
+      const changed = structuredClone(participants); mutate(changed);
+      expect(generateGenerationHash(changed)).not.toBe(result.hash);
+      expect(validateGeneratedPairs(changed, result)).toBe(false);
+    }
+    const reordered = Object.fromEntries(Object.entries(participants).reverse());
+    expect(generateGenerationHash(reordered)).toBe(result.hash);
+    expect(validateGeneratedPairs(reordered, result)).toBe(true);
+  });
+});

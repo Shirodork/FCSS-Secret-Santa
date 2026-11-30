@@ -1,5 +1,6 @@
 import { Participant, Rule } from '../types';
-import { GeneratedPairs } from './generatePairs';
+import { GeneratedPairs, generateGenerationHash } from './generatePairs';
+import type { FcssImportData, FcssImportResult } from './fcss';
 
 export const DEFAULT_EVENT_YEAR = 2026;
 export const ACTIVE_YEAR_KEY = 'secretSantaActiveYear';
@@ -10,6 +11,7 @@ export interface PlannerData {
   participants: Record<string, Participant>;
   assignments: GeneratedPairs | null;
   instructions: string;
+  fcssImport?: FcssImportData;
 }
 
 type StorageReader = Pick<Storage, 'getItem'>;
@@ -31,7 +33,35 @@ export function emptyPlannerData(): PlannerData {
 }
 
 export function plannerHasData(data: PlannerData): boolean {
-  return Object.keys(data.participants).length > 0 || data.assignments !== null || data.instructions.length > 0;
+  return Object.keys(data.participants).length > 0 || data.assignments !== null || data.instructions.length > 0 || Boolean(data.fcssImport);
+}
+
+/** A saved import must still cover the exact roster and original sheet rows. */
+export function isFcssImportCurrent(participants: Record<string, Participant>, value: unknown): value is FcssImportData {
+  try {
+    if (!object(value) || typeof value.sourceHash !== 'string' || value.sourceHash !== generateGenerationHash(participants)
+        || !Array.isArray(value.rows) || value.rows.length !== Object.keys(participants).length || !value.rows.length) return false;
+    const ids = new Set<string>(), sourceRows = new Set<number>();
+    for (const row of value.rows) {
+      if (!object(row) || typeof row.participantId !== 'string' || typeof row.name !== 'string'
+          || !Number.isSafeInteger(row.sourceRow) || row.sourceRow < 2 || row.sourceRow > 100000
+          || ids.has(row.participantId) || sourceRows.has(row.sourceRow)
+          || participants[row.participantId]?.id !== row.participantId || participants[row.participantId]?.name !== row.name) return false;
+      ids.add(row.participantId); sourceRows.add(row.sourceRow);
+    }
+    return true;
+  } catch { return false; }
+}
+
+export function applyFcssImport(current: PlannerData, imported: Pick<FcssImportResult, 'participants' | 'importData'>): PlannerData {
+  if (!isFcssImportCurrent(imported.participants, imported.importData)) throw new Error('Invalid FCSS import mapping.');
+  return { participants: structuredClone(imported.participants), assignments: null, instructions: current.instructions,
+    fcssImport: structuredClone(imported.importData) };
+}
+
+/** Explicitly start over rather than silently dropping imported restrictions. */
+export function clearFcssImport(current: PlannerData): PlannerData {
+  return { ...emptyPlannerData(), instructions: current.instructions };
 }
 
 function object(value: unknown): value is Record<string, any> {

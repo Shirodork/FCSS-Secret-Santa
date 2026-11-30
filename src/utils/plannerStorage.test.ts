@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { ACTIVE_YEAR_KEY, DEFAULT_EVENT_YEAR, emptyPlannerData, importLegacyPlanner,
   plannerHasData, plannerStorageKey, readLegacyPlanner, validEventYear } from './plannerStorage';
+import { applyFcssImport, clearFcssImport, isFcssImportCurrent } from './plannerStorage';
+import { parseFcssImport } from './fcss';
 
 function storage(initial: Record<string, string> = {}) {
   const values = new Map(Object.entries(initial));
@@ -84,5 +86,62 @@ describe('year-scoped planner storage', () => {
     saved.setItem(plannerStorageKey(2026), JSON.stringify({ ...emptyPlannerData(), instructions: '2026' }));
     expect(JSON.parse(saved.getItem(plannerStorageKey(2025))!)).toEqual({ participants, assignments, instructions: '2025' });
     expect(JSON.parse(saved.getItem(plannerStorageKey(2026))!).participants).toEqual({});
+  });
+});
+
+describe('reviewed FCSS year imports', () => {
+  const fixture = () => parseFcssImport([
+    'Santa,Blocklist,Blocklist set,Has Humans OCs?,Can Draw Humans?,Recipient,IO Link',
+    'Maple,,FALSE,No,Yes,,', ',,,,,,', 'Rudolph,,FALSE,No,Yes,,',
+  ].join('\n'));
+
+  it('explicit apply replaces only the roster and assignments while retaining instructions and original sheet rows', () => {
+    const current = { ...emptyPlannerData(), participants, assignments, instructions: 'Keep these instructions' } as any;
+    const original = structuredClone(current), imported = fixture();
+    const result = applyFcssImport(current, imported);
+    expect(result.instructions).toBe(current.instructions);
+    expect(result.assignments).toBeNull();
+    expect(result.fcssImport?.rows.map(row => row.sourceRow)).toEqual([2, 4]);
+    expect(result.participants).toEqual(imported.participants);
+    expect(current).toEqual(original);
+    expect(isFcssImportCurrent(result.participants, result.fcssImport)).toBe(true);
+    const saved = storage({ [plannerStorageKey(2025)]: JSON.stringify(current) });
+    saved.setItem(plannerStorageKey(2026), JSON.stringify(result));
+    expect(JSON.parse(saved.getItem(plannerStorageKey(2025))!)).toEqual(original);
+    const restored = JSON.parse(saved.getItem(plannerStorageKey(2026))!);
+    expect(isFcssImportCurrent(restored.participants, restored.fcssImport)).toBe(true);
+    imported.importData.rows[0].name = 'Changed outside planner';
+    expect(result.fcssImport?.rows[0].name).toBe('Maple');
+  });
+
+  it('rejects stale or malformed mappings rather than trusting saved row positions', () => {
+    for (const mutate of [
+      (data: any) => { data.sourceHash = 'stale'; },
+      (data: any) => { data.rows[0].name = 'Wrong Santa'; },
+      (data: any) => { data.rows[0].participantId = 'unknown'; },
+      (data: any) => { data.rows[0].sourceRow = 1; },
+      (data: any) => { data.rows[0].sourceRow = 2.5; },
+      (data: any) => { data.rows[0].sourceRow = 100001; },
+      (data: any) => { data.rows[1].sourceRow = data.rows[0].sourceRow; },
+      (data: any) => { data.rows[1].participantId = data.rows[0].participantId; },
+      (data: any) => { data.rows.pop(); },
+    ]) {
+      const imported = fixture(); mutate(imported.importData);
+      expect(isFcssImportCurrent(imported.participants, imported.importData)).toBe(false);
+      expect(() => applyFcssImport(emptyPlannerData(), imported)).toThrow(/mapping/);
+    }
+    const imported = fixture();
+    imported.participants[imported.importData.rows[0].participantId].rules.push({ type: 'mustNot', targetParticipantId: imported.importData.rows[1].participantId });
+    expect(isFcssImportCurrent(imported.participants, imported.importData)).toBe(false);
+    const malformed = fixture();
+    (malformed.participants[malformed.importData.rows[0].participantId] as any).rules = null;
+    expect(isFcssImportCurrent(malformed.participants, malformed.importData)).toBe(false);
+  });
+
+  it('clearing imported mode also clears its roster and assignments while keeping instructions', () => {
+    const planner = applyFcssImport({ ...emptyPlannerData(), instructions: 'Keep me' }, fixture());
+    const cleared = clearFcssImport(planner);
+    expect(cleared).toEqual({ participants: {}, assignments: null, instructions: 'Keep me' });
+    expect(planner.fcssImport?.rows).toHaveLength(2);
   });
 });

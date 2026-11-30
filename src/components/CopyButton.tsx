@@ -6,37 +6,39 @@ interface CopyButtonProps {
   textToCopy: string | (() => Promise<string>);
   className?: string;
   children?: React.ReactNode;
+  disabled?: boolean;
+  onError?: () => void;
 }
 
-export function CopyButton({ textToCopy, className = "", children }: CopyButtonProps) {
+export function CopyButton({ textToCopy, className = "", children, disabled = false, onError }: CopyButtonProps) {
   const [isCopied, setIsCopied] = useState(false);
+  const [isCopying, setIsCopying] = useState(false);
 
   const handleCopy = async () => {
-    const textPromise = typeof textToCopy === 'function'
-      ? textToCopy().then(text => new Blob([text], { type: 'text/plain' }))
-      : Promise.resolve(textToCopy);
-
-    const clipboardItem = new ClipboardItem({
-      'text/plain': textPromise,
-    });
-
+    if (disabled || isCopying) return;
+    setIsCopying(true); setIsCopied(false);
     try {
-      await navigator.clipboard.write([clipboardItem]);
-    } catch (err) {
-      console.error('Failed to copy:', err);
-      return;
-    }
-
-    setIsCopied(true);
-    setTimeout(() => setIsCopied(false), 2000);
+      const textPromise = typeof textToCopy === 'function' ? textToCopy() : Promise.resolve(textToCopy);
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        await navigator.clipboard.write([new ClipboardItem({ 'text/plain': textPromise.then(text => new Blob([text], { type: 'text/plain' })) })]);
+      } else {
+        await navigator.clipboard.writeText(await textPromise);
+      }
+      setIsCopied(true);
+      setTimeout(() => setIsCopied(false), 2000);
+    } catch { onError?.(); }
+    finally { setIsCopying(false); }
 };
 
   return (
     <button
       onClick={handleCopy}
-      className={`${className} relative`}
+      type="button"
+      disabled={disabled || isCopying}
+      aria-busy={isCopying}
+      className={`${className} relative disabled:opacity-50 disabled:cursor-not-allowed`}
     >
-      <span className={`
+      <span aria-hidden={!isCopied} className={`
         absolute inset-0 flex items-center justify-center gap-2
         transition-all duration-300 
         ${isCopied ? 'opacity-100 transform translate-y-0' : 'opacity-0 transform -translate-y-2'}
@@ -44,15 +46,15 @@ export function CopyButton({ textToCopy, className = "", children }: CopyButtonP
         <Check size={20} weight="bold" />
         {t('links.linkCopied')}
       </span>
-      
-      <span className={`
+
+      <span aria-hidden={isCopied} className={`
         flex items-center justify-center gap-2
         transition-all duration-300
         ${isCopied ? 'opacity-0 transform translate-y-2' : 'opacity-100 transform translate-y-0'}
       `}>
         <Copy size={20} weight="bold" />
-        {children}
+        {isCopying ? t('links.copyBusy') : children}
       </span>
     </button>
   );
-} 
+}
